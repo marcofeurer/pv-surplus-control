@@ -8,7 +8,7 @@ from types import MappingProxyType
 from unittest.mock import Mock
 
 import pytest
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, CONF_VERIFY_SSL, STATE_UNAVAILABLE
 from homeassistant.core import State
@@ -17,6 +17,7 @@ from homeassistant.helpers import entity_registry
 from homeassistant.util import dt as dt_util
 from pymodbus.client import AsyncModbusTcpClient
 
+from custom_components.pv_surplus_control import _SCHEDULER
 from custom_components.pv_surplus_control.calculation import (
     elwa_target,
     heat_pump_target,
@@ -59,9 +60,18 @@ class Reply:
     status: int = 200
     registers: tuple[int, ...] = ()
     exception_code: int = 0
+    payload: dict | None = None
 
     def isError(self):
         return self.exception_code != 0
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise ClientError("Test status request failed")
+
+    async def json(self, *, content_type):
+        assert content_type is None
+        return self.payload
 
 
 class Devices:
@@ -75,6 +85,7 @@ class Devices:
         self.modbus_error = 0
         self.modbus_wait = None
         self.closed_modbus = []
+        self.elwa_feedback = {"power": 0}
 
     async def write(self, address, value, *, device_id):
         self.modbus_writes.append((address, value, device_id))
@@ -88,6 +99,9 @@ class Devices:
 
     @asynccontextmanager
     async def get(self, url, **kwargs):
+        if url.endswith("/data.jsn"):
+            yield Reply(payload=self.elwa_feedback)
+            return
         self.http_requests.append(
             (url, kwargs["params"], kwargs["ssl"], kwargs["allow_redirects"])
         )
@@ -408,6 +422,119 @@ async def test_reject_duplicate_targets_and_keep_legacy_controls(hass, devices):
     assert entity(hass, legacy, "switch", "wp_output") == old_switch
     assert hass.states.get(old_switch).state == "on"
     assert legacy.runtime_data.wp_device_id == 3
+
+
+async def priority_options(hass, entry, **settings):
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    return await hass.config_entries.options.async_configure(form["flow_id"], settings)
+
+
+async def run_shared_cycle(hass, *entries):
+    await hass.data[_SCHEDULER].async_run_cycle()
+    await asyncio.gather(
+        *(job for entry in entries for job in entry.runtime_data._tasks.values())
+    )
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_prioritized_pair_with_feedback_and_power_limit(hass, devices):
+    set_sources(hass)
+    pair = await connect(hass)
+    wp_switch = entity(hass, pair, "switch", "wp_output")
+    elwa_switch = entity(hass, pair, "switch", "elwa_output")
+    await call(hass, wp_switch, "turn_on")
+    await call(hass, elwa_switch, "turn_on")
+    settings = {
+        "wp_priority": 1,
+        "wp_power_limit": 1000,
+        "elwa_priority": 2,
+        "elwa_power_limit": 1200,
+    }
+    result = await priority_options(hass, pair, **settings)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert pair.options[HEAT_PUMP] and pair.options[ELWA]
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 1000, 1)
+    assert devices.http_requests[-1][1] == {"power": "500"}
+    http = entity(hass, pair, "sensor", "elwa_http")
+    assert hass.states.get(http).attributes["sollwert_w"] == 500
+
+    # The ELWA already consumes 500 W, so the grid meter only sees 1000 W.
+    devices.elwa_feedback = {"power_elwa2": 500}
+    hass.states.async_set(GRID, "-1000", {"unit_of_measurement": "W"})
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 1000, 1)
+    assert devices.http_requests[-1][1] == {"power": "500"}
+
+    result = await priority_options(
+        hass, pair, **(settings | {"wp_priority": 2, "elwa_priority": 1})
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 300, 1)
+    assert devices.http_requests[-1][1] == {"power": "1200"}
+
+    # A stale grid measurement clears both commands even with valid ELWA feedback.
+    hass.states.async_set(GRID, "unavailable")
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 0, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
+    assert "Messwert ungültig" in hass.states.get(http).attributes["regelstatus"]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_independent_groups_and_devices_without_permission(hass, devices):
+    set_sources(hass)
+    second_grid = "sensor.second_grid"
+    hass.states.async_set(second_grid, "-0.9", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.wp_power", "400", {"unit_of_measurement": "W"})
+    hass.states.async_set("binary_sensor.wp_allowed", "on")
+    wp = await add_device(
+        hass, "modbus", {CONF_GRID_SENSOR: GRID, CONF_WP_HOST: "wp.example"}
+    )
+    first = await add_device(
+        hass, "elwa", {CONF_GRID_SENSOR: GRID, CONF_ELWA_URL: "first-elwa.example"}
+    )
+    second = await add_device(
+        hass,
+        "elwa",
+        {CONF_GRID_SENSOR: second_grid, CONF_ELWA_URL: "second-elwa.example"},
+    )
+    result = await priority_options(hass, wp, wp_priority=1, wp_power_sensor=GRID)
+    assert result["errors"] == {"wp_power_sensor": "power_sensor_is_grid"}
+    await priority_options(
+        hass,
+        wp,
+        wp_priority=1,
+        wp_power_limit=1000,
+        wp_power_sensor="sensor.wp_power",
+        wp_ready_sensor="binary_sensor.wp_allowed",
+    )
+    for entry in (first, second):
+        await priority_options(hass, entry, elwa_priority=2)
+        await call(hass, entity(hass, entry, "switch", "elwa_output"), "turn_on")
+    await call(hass, entity(hass, wp, "switch", "wp_output"), "turn_on")
+    await run_shared_cycle(hass, wp, first, second)
+    assert devices.modbus_writes[-1] == (1000, 600, 1)
+    assert [request[1] for request in devices.http_requests[-2:]] == [
+        {"power": "900"},
+        {"power": "900"},
+    ]
+
+    hass.states.async_set("binary_sensor.wp_allowed", "off")
+    await run_shared_cycle(hass, wp, first, second)
+    assert devices.modbus_writes[-1] == (1000, 0, 1)
+    assert [request[1] for request in devices.http_requests[-2:]] == [
+        {"power": "1500"},
+        {"power": "900"},
+    ]
+
+    devices.elwa_feedback = {"power": "unknown"}
+    await run_shared_cycle(hass, wp, first, second)
+    assert [request[1] for request in devices.http_requests[-2:]] == [
+        {"power": "0"},
+        {"power": "0"},
+    ]
 
 
 @pytest.mark.parametrize(

@@ -25,7 +25,10 @@ class Target:
     raw_watts: float | None = None
 
 
-def _watts(state: State | None) -> tuple[float | None, str]:
+def read_watts(
+    state: State | None, now: datetime | None = None
+) -> tuple[float | None, str]:
+    """Read a power sensor, optionally enforcing freshness."""
     if state is None:
         return None, "Entität fehlt"
     if state.attributes.get("restored"):
@@ -42,6 +45,14 @@ def _watts(state: State | None) -> tuple[float | None, str]:
         watts *= 1000
     if not isfinite(watts):
         return None, "Messwert ungültig"
+    if now is not None:
+        age = (now - state.last_reported).total_seconds()
+        if age < 0:
+            return None, "Zeitstempel liegt in der Zukunft"
+        if age > SOURCE_MAX_AGE:
+            return None, (
+                f"Quelle seit {ceil(age)} s ohne Meldung (max. {SOURCE_MAX_AGE} s)"
+            )
     return watts, ""
 
 
@@ -69,16 +80,7 @@ def heat_pump_target(
 
     values = []
     for entity_id in sources:
-        state = states.get(entity_id)
-        value, error = _watts(state)
-        if value is not None and state is not None:
-            age = (now - state.last_reported).total_seconds()
-            if age < 0:
-                error = "Zeitstempel liegt in der Zukunft"
-            elif age > SOURCE_MAX_AGE:
-                error = (
-                    f"Quelle seit {ceil(age)} s ohne Meldung (max. {SOURCE_MAX_AGE} s)"
-                )
+        value, error = read_watts(states.get(entity_id), now)
         if error:
             return Target(0, f"{error}: {entity_id} → 0 W", sources)
         assert value is not None
@@ -99,7 +101,7 @@ def heat_pump_target(
 
 def elwa_target(states: StateMachine, grid: str) -> Target:
     """Invert the signed grid power for ELWA independently of the WP mode."""
-    watts, error = _watts(states.get(grid))
+    watts, error = read_watts(states.get(grid))
     if watts is None:
         return Target(status=f"{error}: {grid}", sources=(grid,))
     raw = -watts

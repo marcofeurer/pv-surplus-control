@@ -85,5 +85,25 @@
         "name": "HTTPS-Ausgabe"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Geräteprioritäten",
+        "description": "Priorisierte Geräte am selben Netzsensor teilen sich den Überschuss. Priorität 1 kommt zuerst. Bei Priorität 0 regelt das Gerät eigenständig. Die ELWA liefert ihre Istleistung über HTTPS. Ein gewählter Freigabesensor muss Ein melden.",
+        "data": {
+          "wp_priority": "Wärmepumpe · Priorität (0 für Einzelregelung)",
+          "wp_power_limit": "Wärmepumpe · Leistungsgrenze in W",
+          "wp_ready_sensor": "Wärmepumpe · Freigabesensor",
+          "wp_power_sensor": "Wärmepumpe · elektrische Istleistung",
+          "elwa_priority": "ELWA · Priorität (0 für Einzelregelung)",
+          "elwa_power_limit": "ELWA · Leistungsgrenze in W",
+          "elwa_ready_sensor": "ELWA · Freigabesensor"
+        }
+      }
+    },
+    "error": {
+      "power_sensor_is_grid": "Wähle die elektrische Istleistung der Wärmepumpe als eigenen Sensor."
+    }
   }
 }

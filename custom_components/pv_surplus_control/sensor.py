@@ -56,13 +56,19 @@ class HeatPumpTarget(SurplusPowerSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
-        return {
+        attributes = {
             "modus": self.coordinator.mode,
             "status": data.wp.status,
             "quellen": list(data.wp.sources),
             "rohwert_w": data.wp.raw_watts,
             "modbus_status": data.wp_write_status,
         }
+        settings = self.coordinator.priority_settings(HEAT_PUMP)
+        if settings.rank:
+            attributes.update(
+                prioritaet=settings.rank, leistungsgrenze_w=settings.power_limit
+            )
+        return attributes
 
 
 class HeatPumpRegister(SurplusPowerSensor):
@@ -123,10 +129,19 @@ class ElwaStatus(SurplusEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
-        return {
+        attributes = {
             "letzte_http_antwort": (
                 data.elwa_last_response.isoformat() if data.elwa_last_response else None
             ),
             "http_statuscode": data.elwa_http_code,
             "ziel": self.coordinator.elwa_url,
         }
+        settings = self.coordinator.priority_settings(ELWA)
+        if settings.rank and data.elwa_priority is not None:
+            attributes.update(
+                prioritaet=settings.rank,
+                leistungsgrenze_w=settings.power_limit,
+                sollwert_w=data.elwa_priority.watts,
+                regelstatus=data.elwa_priority.status,
+            )
+        return attributes

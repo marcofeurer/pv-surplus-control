@@ -3,6 +3,7 @@
 from asyncio import CancelledError, Lock, timeout
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from math import isfinite
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from pymodbus.client import AsyncModbusTcpClient
@@ -93,14 +94,16 @@ class ElwaClient:
     def __init__(self, session: ClientSession, url: str, *, verify_ssl: bool) -> None:
         self._session = session
         self.url = f"{url}/control.html"
+        self._status_url = f"{url}/data.jsn"
         self._verify_ssl = verify_ssl
 
-    async def async_send(self, watts: int) -> int:
+    async def async_send(self, watts: int, *, absolute: bool = False) -> int:
         """Return the HTTPS status reported by the ELWA."""
+        parameter = "power" if absolute else "pid_power"
         try:
             async with self._session.get(
                 self.url,
-                params={"pid_power": str(watts)},
+                params={parameter: str(watts)},
                 ssl=self._verify_ssl,
                 allow_redirects=False,
                 timeout=ClientTimeout(total=4),
@@ -108,3 +111,26 @@ class ElwaClient:
                 return response.status
         except (ClientError, TimeoutError) as err:
             raise TransportError("Keine HTTPS-Antwort der ELWA") from err
+
+    async def async_read_power(self) -> float:
+        """Read actual heating power from the ELWA's local status endpoint."""
+        try:
+            async with self._session.get(
+                self._status_url,
+                ssl=self._verify_ssl,
+                allow_redirects=False,
+                timeout=ClientTimeout(total=2),
+            ) as response:
+                response.raise_for_status()
+                data = await response.json(content_type=None)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            value = data.get("power_elwa2", data.get("power"))
+            if isinstance(value, bool):
+                raise ValueError("Expected power in watts")
+            power = float(value)
+        except (ClientError, TimeoutError, TypeError, ValueError, OverflowError) as err:
+            raise TransportError("ELWA-Istleistung fehlt") from err
+        if not isfinite(power) or power < 0:
+            raise TransportError("ELWA-Istleistung ungültig")
+        return power

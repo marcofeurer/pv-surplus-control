@@ -3,16 +3,16 @@
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
+from math import floor
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
-from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .calculation import Target, elwa_target, heat_pump_target
+from .calculation import Target, elwa_target, heat_pump_target, read_watts
 from .const import (
     CONF_GRID_SENSOR,
     CONF_HOUSE_SENSOR,
@@ -25,8 +25,12 @@ from .const import (
     ELWA,
     HEAT_PUMP,
     MODE_EXPORT,
+    MODE_OFF,
+    MODE_WITHOUT_BATTERY,
     MODES,
+    REGISTER_MAX,
 )
+from .priority import PowerRequest, PrioritySettings
 from .transport import ElwaClient, HeatPumpClient, TransportError
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +43,7 @@ class Snapshot:
 
     wp: Target = Target(0)
     elwa: Target = Target()
+    elwa_priority: Target | None = None
     register: int | None = None
     register_status: str = "Warte auf Registerabruf"
     wp_write_status: str = _DISABLED
@@ -65,7 +70,8 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         self.elwa_url = elwa.url if elwa else None
         self.wp_device_id = entry.data.get(CONF_WP_DEVICE_ID, DEFAULT_DEVICE_ID)
         self.wp_register = entry.data.get(CONF_WP_REGISTER, DEFAULT_REGISTER)
-        self._grid = entry.data[CONF_GRID_SENSOR]
+        self.grid_sensor = entry.data[CONF_GRID_SENSOR]
+        self.entry_id = entry.entry_id
         self._pv = tuple(entry.data.get(CONF_PV_SENSORS, ()))
         self._house = entry.data.get(CONF_HOUSE_SENSOR)
         self._entry = entry
@@ -79,17 +85,16 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         self.data = Snapshot()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._next_register_read = 0.0
-        self._unsub_tick: CALLBACK_TYPE | None = None
+        self._unregister: CALLBACK_TYPE | None = None
         self._unsub_stop: CALLBACK_TYPE | None = None
+        self._elwa_confirmed_watts = 0
 
-        self._refresh_targets(dt_util.utcnow())
+        self._publish(**self.calculate_targets(dt_util.utcnow()))
 
     @callback
-    def async_start(self) -> None:
-        """Attach the five-second clock and run the initial read."""
-        self._unsub_tick = async_track_time_interval(
-            self.hass, self.async_tick, timedelta(seconds=5), cancel_on_shutdown=False
-        )
+    def async_start(self, unregister: CALLBACK_TYPE) -> None:
+        """Run the initial refresh and retain the scheduler registration."""
+        self._unregister = unregister
         self._unsub_stop = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_on_stop
         )
@@ -101,9 +106,9 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
 
     async def async_stop(self) -> None:
         """Cancel scheduled work and close the pump connection."""
-        if self._unsub_tick:
-            self._unsub_tick()
-            self._unsub_tick = None
+        if self._unregister:
+            self._unregister()
+            self._unregister = None
         if self._unsub_stop:
             self._unsub_stop()
             self._unsub_stop = None
@@ -121,7 +126,10 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         """Update the mode immediately and persist it for the next boot."""
         self.mode = mode
         self._save()
-        self._refresh_targets(dt_util.utcnow())
+        if self.priority_settings(HEAT_PUMP).rank:
+            self._publish(wp=Target(0, "Warte auf nächsten Prioritätszyklus"))
+        else:
+            self._publish(**self.calculate_targets(dt_util.utcnow()))
 
     @callback
     def async_set_enabled(self, output: str, enabled: bool) -> None:
@@ -132,42 +140,137 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         if output == HEAT_PUMP:
             self._publish(wp_write_status=status)
         else:
+            if not enabled:
+                self._elwa_confirmed_watts = 0
             self._publish(elwa_status=status, elwa_http_code=None)
 
     def _save(self) -> None:
         self.hass.config_entries.async_update_entry(
-            self._entry, options={"mode": self.mode, **self.enabled}
+            self._entry,
+            options=dict(self._entry.options) | {"mode": self.mode, **self.enabled},
         )
 
-    @callback
-    def _refresh_targets(self, now: datetime) -> None:
+    def priority_settings(self, output: str) -> PrioritySettings:
+        """Get current priority settings without reloading the device."""
+        return PrioritySettings.from_options(self._entry.options, output)
+
+    def _ready(self, entity_id: str) -> bool:
+        state = self.hass.states.get(entity_id)
+        return (
+            state is not None
+            and state.state == STATE_ON
+            and not state.attributes.get("restored")
+        )
+
+    def calculate_targets(self, now: datetime) -> dict[str, Target]:
+        """Read the input sensors before deciding what each device can receive."""
         changes = {}
         if self._wp is not None:
             changes["wp"] = heat_pump_target(
                 self.hass.states,
                 mode=self.mode,
-                grid=self._grid,
+                grid=self.grid_sensor,
                 pv=self._pv,
                 house=self._house,
                 now=now,
             )
         if self._elwa is not None:
-            changes["elwa"] = elwa_target(self.hass.states, self._grid)
-        self._publish(**changes)
+            changes["elwa"] = elwa_target(self.hass.states, self.grid_sensor)
+        return changes
+
+    def priority_requests(
+        self,
+        now: datetime,
+        targets: dict[str, Target],
+        elwa_power: float | None,
+    ) -> list[PowerRequest]:
+        """Describe the capacity currently available at each prioritized output."""
+        requests = []
+        for output, enabled in self.enabled.items():
+            settings = self.priority_settings(output)
+            if not settings.rank:
+                continue
+            limit = settings.power_limit
+            recoverable = 0.0
+            source_limit = None
+            reason = ""
+            if not enabled:
+                reason = _DISABLED
+            elif settings.ready_sensor and not self._ready(settings.ready_sensor):
+                reason = "Freigabesensor nicht aktiv → 0 W"
+            elif output == ELWA:
+                if elwa_power is None:
+                    reason = "ELWA-Istleistung fehlt → 0 W"
+                else:
+                    recoverable = min(elwa_power, self._elwa_confirmed_watts)
+            elif self.mode == MODE_OFF:
+                reason = targets[output].status
+            elif (raw := targets[output].raw_watts) is None or raw > REGISTER_MAX:
+                reason = targets[output].status
+            else:
+                if self.mode == MODE_WITHOUT_BATTERY:
+                    source_limit = raw
+                if settings.power_sensor:
+                    measured, error = read_watts(
+                        self.hass.states.get(settings.power_sensor), now
+                    )
+                    if measured is None or measured < 0:
+                        reason = f"Wärmepumpen-Istleistung ungültig → 0 W ({error or settings.power_sensor})"
+                    else:
+                        limit = floor(max(0, limit - measured))
+            requests.append(
+                PowerRequest(
+                    (self.entry_id, output),
+                    settings.rank,
+                    limit,
+                    recoverable,
+                    source_limit,
+                    reason,
+                )
+            )
+        return requests
+
+    async def async_elwa_feedback(self) -> float | None:
+        """Read actual power before using this ELWA in a shared budget."""
+        if not (
+            self._elwa
+            and self.enabled[ELWA]
+            and self.priority_settings(ELWA).rank
+            and self._idle(ELWA)
+        ):
+            return None
+        try:
+            return await self._elwa.async_read_power()
+        except TransportError:
+            return None
 
     @callback
-    def async_tick(self, _now: datetime) -> None:
+    def async_tick(
+        self,
+        now: datetime,
+        allocations: dict[str, Target] | None = None,
+        targets: dict[str, Target] | None = None,
+    ) -> None:
         """Refresh source readings and start each device's work if idle."""
-        self._refresh_targets(dt_util.utcnow())
-        now = self.hass.loop.time()
-        read_due = now >= self._next_register_read
+        targets = targets if targets is not None else self.calculate_targets(now)
+        allocations = allocations or {}
+        waiting = Target(0, "Warte auf nächsten Prioritätszyklus")
+        if self._wp is not None and self.priority_settings(HEAT_PUMP).rank:
+            targets[HEAT_PUMP] = allocations.get(HEAT_PUMP, waiting)
+        elwa_priority = None
+        if self._elwa is not None and self.priority_settings(ELWA).rank:
+            elwa_priority = allocations.get(ELWA, waiting)
+        self._publish(**targets, elwa_priority=elwa_priority)
+
+        clock = self.hass.loop.time()
+        read_due = clock >= self._next_register_read
         if (
             self._wp is not None
             and (self.enabled[HEAT_PUMP] or read_due)
             and self._idle(HEAT_PUMP)
         ):
             if read_due:
-                self._next_register_read = now + 30
+                self._next_register_read = clock + 30
             self._tasks[HEAT_PUMP] = self.hass.async_create_background_task(
                 self._async_heat_pump(self._wp, read_due), f"{DOMAIN} Modbus"
             )
@@ -210,7 +313,10 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
     async def _async_elwa(self, client: ElwaClient) -> None:
         if not self.enabled[ELWA]:
             return
-        target = self.data.elwa.watts
+        prioritized = self.data.elwa_priority
+        target = (prioritized or self.data.elwa).watts
+        if prioritized is None:
+            self._elwa_confirmed_watts = 0
         if target is None:
             self._publish(
                 elwa_status=f"Ausgesetzt: {self.data.elwa.status}", elwa_http_code=None
@@ -218,13 +324,15 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
             return
 
         try:
-            code = await client.async_send(target)
+            code = await client.async_send(target, absolute=prioritized is not None)
         except TransportError as err:
             if self.enabled[ELWA]:
                 self._publish(elwa_status=str(err), elwa_http_code=None)
             return
 
         if 200 <= code < 300:
+            if prioritized is not None and self.enabled[ELWA]:
+                self._elwa_confirmed_watts = target
             changes = {
                 "elwa_status": f"HTTP {code} · {target} W bestätigt",
                 "elwa_last_response": dt_util.utcnow(),

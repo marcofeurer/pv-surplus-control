@@ -19,6 +19,22 @@ Voraussetzung ist **Home Assistant 2025.12.0 oder neuer**.
 
 Eine vorhandene Einrichtung aus Version 0.1 mit einer Wärmepumpe und einer ELWA behält ihre Entitäten, Messquellen und Ausgabeschalter. Weitere Geräte kannst du direkt hinzufügen. Die Wärmepumpen starten beim erstmaligen Einrichten im Modus **EINSPEISUNG**. Modus und Ausgabefreigabe werden pro Eintrag gespeichert.
 
+## Geräte priorisieren
+
+Öffne beim jeweiligen Eintrag unter **Einstellungen → Geräte & Dienste → PV-Überschussregelung** die **Optionen**. Gib jedem Gerät, das an der Verteilung teilnehmen soll, eine Priorität ab **1** und eine **Leistungsgrenze in Watt**. Die Geräte müssen denselben Netzsensor verwenden. **Priorität 1** wird zuerst berücksichtigt, **Priorität 2** erhält den verbleibenden Überschuss bis zu ihrer Grenze. Mit **Priorität 0** bleibt das Gerät in der bisherigen Einzelregelung.
+
+Beispiel bei **2 800 W** verfügbarem Überschuss und Geräten im Stillstand
+
+| Gerät | Priorität | Leistungsgrenze | Sollwert |
+| --- | ---: | ---: | ---: |
+| M-TEC Wärmepumpe | 1 | 2 000 W | 2 000 W |
+| my-PV ELWA | 2 | 3 000 W | 800 W |
+
+- Mit einem optionalen **Freigabesensor** nimmt ein Gerät nur bei Zustand **Ein** an der Verteilung teil. Der Wärmepumpenmodus **AUS** gibt den Überschuss ebenfalls für nachrangige Geräte frei.
+- Ist für die Wärmepumpe ein **Istleistungssensor** ausgewählt, reduziert ihr tatsächlicher Stromverbrauch die noch reservierbare Leistung. Bei **OHNE_BATTERIE** begrenzt zusätzlich der Überschuss aus PV-Erzeugung und Hausverbrauch den Wärmepumpen-Sollwert.
+- Bei der ELWA berücksichtigt die Verteilung die bereits zugeteilte und am Gerät gemessene Leistung. Die ELWA meldet ihre Istleistung über `/data.jsn` und erhält ihren Anteil direkt als Watt-Sollwert. Stelle die Leistungsgrenze entsprechend deinem Gerät ein. [my-PV Steuerungsdokumentation](https://download.my-pv.com/acelwa2/AC_ELWA_2_Documentation-Controls_EN241205.pdf#page=6)
+- Die priorisierten Sollwerte werden bei veralteten oder fehlenden Netzdaten auf 0 W gesetzt. Den Wärmepumpen-Sollwert siehst du im Überschuss-Sensor, den ELWA-Sollwert und die Priorität in den Attributen des HTTP-Statussensors. Lege für eine eindeutige Reihenfolge unterschiedliche Prioritäten fest.
+
 ## Regelung und Anzeigen
 
 | Ausgang | Verhalten |
@@ -29,7 +45,7 @@ Eine vorhandene Einrichtung aus Version 0.1 mit einer Wärmepumpe und einer ELWA
 | ELWA | Den Netzwert umkehren und als vorzeichenbehafteten `pid_power` in Watt senden. |
 
 - Alle Ausgänge rechnen im **5-Sekunden-Takt**. Modbus schreibt jeweils ein einzelnes Holding-Register. Der Registersensor liest den gemeldeten Wert etwa alle **30 Sekunden** aus, auch bei ausgeschalteter Modbus-Ausgabe. Geräte mit identischem Gateway-Host und Port teilen sich eine TCP-Verbindung. Derselbe konfigurierte Ausgang kann jeweils einmal hinzugefügt werden.
-- Geräte mit demselben Netzsensor erhalten denselben Messwert für ihre Berechnung. Für getrennte Sollwerte wählst du je Gerät eine passende Messquelle.
+- In der Einzelregelung berechnet jedes Gerät seinen Sollwert aus der ausgewählten Messquelle. Bei aktivierten Prioritäten teilen sich die teilnehmenden Geräte am selben Netzsensor den Überschuss.
 - Die Wärmepumpe erhält **0 W** bei fehlenden, ungültigen, wiederhergestellten oder seit über **15 Sekunden** ungemeldeten Messwerten. Sollwerte über **65 535 W** ergeben ebenfalls 0 W.
 - Die ELWA pausiert bei einem fehlenden, ungültigen oder wiederhergestellten Netzsignal. Wie in der YAML gilt die 15-Sekunden-Grenze nur für die Wärmepumpe. Der HTTP-Status zeigt den letzten Sendeversuch und den Zeitpunkt der letzten bestätigten HTTP-Antwort.
 - Der Ausgabeschalter unterbricht ab dem nächsten Zyklus die Befehle für sein Gerät. Der WP-Modus **AUS** sendet bei freigegebener Modbus-Ausgabe aktiv 0 W.

@@ -6,8 +6,14 @@ from ipaddress import ip_address
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_NAME, CONF_VERIFY_SSL
+from homeassistant.core import callback
 from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 from yarl import URL
 
@@ -21,8 +27,12 @@ from .const import (
     CONF_WP_PORT,
     CONF_WP_REGISTER,
     DEFAULT_DEVICE_ID,
+    DEFAULT_POWER_LIMIT,
     DEFAULT_REGISTER,
     DOMAIN,
+    ELWA,
+    ELWA_POWER_MAX,
+    HEAT_PUMP,
     REGISTER_MAX,
 )
 
@@ -92,6 +102,12 @@ def _entry_title(data: Mapping[str, Any]) -> str:
 
 class SurplusConfigFlow(ConfigFlow, domain=DOMAIN):
     """Add independent Modbus or ELWA devices."""
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Configure priorities for the devices of this entry."""
+        return SurplusOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -207,6 +223,62 @@ class SurplusConfigFlow(ConfigFlow, domain=DOMAIN):
                 else dict(entry.data)
                 if entry
                 else {},
+            ),
+            errors=errors,
+        )
+
+
+class SurplusOptionsFlow(OptionsFlow):
+    """Change allocation settings while preserving live device controls."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self.config_entry
+        fields: dict[Any, Any] = {}
+        optional_sensors = []
+        for output, address, max_watts in (
+            (HEAT_PUMP, CONF_WP_HOST, REGISTER_MAX),
+            (ELWA, CONF_ELWA_URL, ELWA_POWER_MAX),
+        ):
+            if address not in entry.data:
+                continue
+            rank = f"{output}_priority"
+            limit = f"{output}_power_limit"
+            ready = f"{output}_ready_sensor"
+            fields[vol.Required(rank, default=0)] = vol.All(
+                vol.Coerce(int), vol.Range(min=0, max=99)
+            )
+            fields[vol.Required(limit, default=DEFAULT_POWER_LIMIT)] = vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=max_watts)
+            )
+            fields[vol.Optional(ready)] = EntitySelector(
+                EntitySelectorConfig(domain="binary_sensor")
+            )
+            optional_sensors.append(ready)
+
+        if CONF_WP_HOST in entry.data:
+            fields[vol.Optional("wp_power_sensor")] = EntitySelector(
+                EntitySelectorConfig(domain="sensor")
+            )
+            optional_sensors.append("wp_power_sensor")
+
+        errors = {}
+        if user_input is not None:
+            if user_input.get("wp_power_sensor") == entry.data[CONF_GRID_SENSOR]:
+                errors["wp_power_sensor"] = "power_sensor_is_grid"
+            else:
+                options = dict(entry.options)
+                for key in optional_sensors:
+                    options.pop(key, None)
+                options.update(user_input)
+                return self.async_create_entry(data=options)
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(fields),
+                dict(entry.options) if user_input is None else user_input,
             ),
             errors=errors,
         )

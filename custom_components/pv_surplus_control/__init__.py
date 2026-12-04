@@ -10,6 +10,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_ELWA_URL, CONF_WP_HOST, CONF_WP_PORT
 from .controller import SurplusController
+from .scheduler import SurplusScheduler
 from .transport import ElwaClient, HeatPumpClient
 
 type SurplusEntry = ConfigEntry[SurplusController]
@@ -24,6 +25,7 @@ class _SharedModbus:
 _MODBUS_GATEWAYS: HassKey[dict[tuple[str, int], _SharedModbus]] = HassKey(
     "pv_surplus_control_modbus_gateways"
 )
+_SCHEDULER: HassKey[SurplusScheduler] = HassKey("pv_surplus_control_scheduler")
 
 
 @callback
@@ -77,7 +79,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SurplusEntry) -> bool:
     except BaseException:
         await controller.async_stop()
         raise
-    controller.async_start()
+    if (scheduler := hass.data.get(_SCHEDULER)) is None:
+        scheduler = hass.data[_SCHEDULER] = SurplusScheduler(hass)
+    controller.async_start(scheduler.async_add(controller))
     return True
 
 

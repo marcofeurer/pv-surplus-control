@@ -85,5 +85,25 @@
         "name": "HTTPS output"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Device priorities",
+        "description": "Prioritized devices using the same grid sensor share its surplus. Priority 1 comes first. With priority 0, the device is controlled independently. The ELWA reports its actual power over HTTPS. If a permission sensor is selected, it must be on.",
+        "data": {
+          "wp_priority": "Heat pump · priority (0 for independent control)",
+          "wp_power_limit": "Heat pump · power limit in W",
+          "wp_ready_sensor": "Heat pump · permission sensor",
+          "wp_power_sensor": "Heat pump · actual electrical power",
+          "elwa_priority": "ELWA · priority (0 for independent control)",
+          "elwa_power_limit": "ELWA · power limit in W",
+          "elwa_ready_sensor": "ELWA · permission sensor"
+        }
+      }
+    },
+    "error": {
+      "power_sensor_is_grid": "Choose a separate sensor for the heat pump's actual electrical power."
+    }
   }
 }
