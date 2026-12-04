@@ -1,5 +1,7 @@
 # PV-Überschussregelung für Home Assistant
 
+![Logo der PV-Überschussregelung mit Solarmodul, Wärmepumpe und Warmwasserspeicher](custom_components/pv_surplus_control/brand/icon.png)
+
 Diese Custom Integration übernimmt die Regelung aus `ueberschussregelung_ha.yaml`. Sie liest Leistungssensoren in Home Assistant, berechnet daraus Sollwerte und steuert M-TEC-Wärmepumpen per Modbus TCP und my-PV ELWAs per HTTPS. Du kannst mehrere Geräte beider Typen einzeln hinzufügen und die Integration neben der M-TEC-Integration betreiben.
 
 ## Installation
