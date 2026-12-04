@@ -7,8 +7,8 @@ Diese Custom Integration übernimmt die Regelung aus `ueberschussregelung_ha.yam
 Voraussetzung ist **Home Assistant 2025.12.0 oder neuer**.
 
 - Für die **manuelle Installation** kopierst du `custom_components/pv_surplus_control` aus dem Archiv in den Ordner `custom_components` deiner Home-Assistant-Konfiguration und startest Home Assistant neu.
-- Für **HACS** fügst du dieses GitHub-Repository unter **Benutzerdefinierte Repositories** als **Integration** hinzu. Für ein privates Repository benötigt HACS einen GitHub-Token mit Zugriff auf das Repository. [HACS-Anleitung für private Repositories](https://www.hacs.xyz/docs/faq/private_repositories/)
-- Ab Home Assistant 2026.11 verwendet der **Marketplace** öffentliche GitHub-Repositories. Füge die Repository-URL unter **Einstellungen → Marketplace → Per Link hinzufügen** hinzu, sobald das Repository öffentlich ist. [Marketplace-Anleitung](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+- Für **HACS** fügst du die GitHub-Repository-URL unter **Benutzerdefinierte Repositories** als **Integration** hinzu. [HACS-Anleitung](https://www.hacs.xyz/docs/faq/custom_repositories/)
+- Ab Home Assistant 2026.11 fügst du die Repository-URL unter **Einstellungen → Marketplace → Per Link hinzufügen** hinzu. [Marketplace-Anleitung](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
 
 ## Einrichtung und Umstieg
 
