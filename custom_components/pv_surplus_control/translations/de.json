@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "PV-Überschussregelung einrichten",
+        "description": "Wähle die Leistungssensoren und gib die lokalen Geräteadressen ein. PV-Erzeugung und Hausverbrauch werden für den Modus OHNE_BATTERIE benötigt.",
+        "data": {
+          "grid_sensor": "Netzleistung (Bezug positiv, Einspeisung negativ)",
+          "pv_sensors": "PV-Erzeugungssensoren",
+          "house_sensor": "Hausverbrauch",
+          "wp_host": "Wärmepumpe (Hostname oder IP-Adresse)",
+          "wp_port": "Modbus-TCP-Port",
+          "elwa_url": "ELWA (HTTPS-Adresse)",
+          "verify_ssl": "HTTPS-Zertifikat der ELWA prüfen"
+        }
+      },
+      "reconfigure": {
+        "title": "PV-Überschussregelung ändern",
+        "description": "Wähle die Leistungssensoren und gib die lokalen Geräteadressen ein. PV-Erzeugung und Hausverbrauch werden für den Modus OHNE_BATTERIE benötigt.",
+        "data": {
+          "grid_sensor": "Netzleistung (Bezug positiv, Einspeisung negativ)",
+          "pv_sensors": "PV-Erzeugungssensoren",
+          "house_sensor": "Hausverbrauch",
+          "wp_host": "Wärmepumpe (Hostname oder IP-Adresse)",
+          "wp_port": "Modbus-TCP-Port",
+          "elwa_url": "ELWA (HTTPS-Adresse)",
+          "verify_ssl": "HTTPS-Zertifikat der ELWA prüfen"
+        }
+      }
+    },
+    "error": {
+      "invalid_address": "Gib eine gültige lokale Geräteadresse ein. Die ELWA benötigt HTTPS."
+    },
+    "abort": {
+      "single_instance_allowed": "Die PV-Überschussregelung ist bereits eingerichtet.",
+      "reconfigure_successful": "Messquellen und Geräteadressen wurden aktualisiert."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "wp_target": {
+        "name": "Überschuss-Sollwert"
+      },
+      "wp_register": {
+        "name": "Überschussregister 1000"
+      },
+      "elwa_pid": {
+        "name": "PID-Netzleistung"
+      },
+      "elwa_http": {
+        "name": "HTTP-Status"
+      }
+    },
+    "select": {
+      "wp_mode": {
+        "name": "Überschussmodus"
+      }
+    },
+    "switch": {
+      "wp_output": {
+        "name": "Modbus-Ausgabe"
+      },
+      "elwa_output": {
+        "name": "HTTPS-Ausgabe"
+      }
+    }
+  }
+}

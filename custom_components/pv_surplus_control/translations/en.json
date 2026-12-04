@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up PV surplus control",
+        "description": "Choose the power sensors and enter the local device addresses. PV generation and household consumption are required for OHNE_BATTERIE mode.",
+        "data": {
+          "grid_sensor": "Grid power (import positive, export negative)",
+          "pv_sensors": "PV generation sensors",
+          "house_sensor": "Household consumption",
+          "wp_host": "Heat pump (host or IP address)",
+          "wp_port": "Modbus TCP port",
+          "elwa_url": "ELWA (HTTPS address)",
+          "verify_ssl": "Verify the ELWA HTTPS certificate"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure PV surplus control",
+        "description": "Choose the power sensors and enter the local device addresses. PV generation and household consumption are required for OHNE_BATTERIE mode.",
+        "data": {
+          "grid_sensor": "Grid power (import positive, export negative)",
+          "pv_sensors": "PV generation sensors",
+          "house_sensor": "Household consumption",
+          "wp_host": "Heat pump (host or IP address)",
+          "wp_port": "Modbus TCP port",
+          "elwa_url": "ELWA (HTTPS address)",
+          "verify_ssl": "Verify the ELWA HTTPS certificate"
+        }
+      }
+    },
+    "error": {
+      "invalid_address": "Enter a valid local device address. ELWA requires HTTPS."
+    },
+    "abort": {
+      "single_instance_allowed": "PV surplus control is already configured.",
+      "reconfigure_successful": "The measurement sources and device addresses were updated."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "wp_target": {
+        "name": "Surplus setpoint"
+      },
+      "wp_register": {
+        "name": "Surplus register 1000"
+      },
+      "elwa_pid": {
+        "name": "PID grid power"
+      },
+      "elwa_http": {
+        "name": "HTTP status"
+      }
+    },
+    "select": {
+      "wp_mode": {
+        "name": "Surplus mode"
+      }
+    },
+    "switch": {
+      "wp_output": {
+        "name": "Modbus output"
+      },
+      "elwa_output": {
+        "name": "HTTPS output"
+      }
+    }
+  }
+}

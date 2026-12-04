@@ -1,0 +1,13 @@
+{
+  "domain": "pv_surplus_control",
+  "name": "PV-Überschussregelung",
+  "codeowners": ["@marcofeurer"],
+  "config_flow": true,
+  "documentation": "https://github.com/marcofeurer/pv-surplus-control#readme",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/marcofeurer/pv-surplus-control/issues",
+  "requirements": ["pymodbus>=3.11.2,<3.14"],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
