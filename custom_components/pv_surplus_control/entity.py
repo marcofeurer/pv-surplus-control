@@ -4,7 +4,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import SurplusEntry
-from .const import DOMAIN, ELWA
+from .const import ELWA, device_identifier
 from .controller import SurplusController
 
 
@@ -18,7 +18,7 @@ class SurplusEntity(CoordinatorEntity[SurplusController]):
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         default_name = "ELWA" if output == ELWA else "Wärmepumpe"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{entry.entry_id}_{output}")},
-            name=entry.title if len(entry.runtime_data.enabled) == 1 else default_name,
+            identifiers={device_identifier(entry.entry_id, output)},
+            name=entry.title if entry.unique_id is not None else default_name,
             manufacturer="my-PV" if output == ELWA else "M-TEC",
         )

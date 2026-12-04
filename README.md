@@ -19,6 +19,10 @@ Voraussetzung ist **Home Assistant 2025.12.0 oder neuer**.
 
 Eine vorhandene Einrichtung aus Version 0.1 mit einer Wärmepumpe und einer ELWA behält ihre Entitäten, Messquellen und Ausgabeschalter. Weitere Geräte kannst du direkt hinzufügen. Die Wärmepumpen starten beim erstmaligen Einrichten im Modus **EINSPEISUNG**. Modus und Ausgabefreigabe werden pro Eintrag gespeichert.
 
+### Gerät entfernen
+
+Öffne unter **Einstellungen → Geräte & Dienste → Geräte** das gewünschte Gerät und wähle im Menü **Löschen**. Home Assistant entfernt die Entitäten für dieses Gerät und die Integration beendet dessen Regelung. Bei einem älteren gemeinsamen Eintrag bleiben das jeweils andere Gerät und seine Einstellungen erhalten.
+
 ## Geräte priorisieren
 
 Öffne beim jeweiligen Eintrag unter **Einstellungen → Geräte & Dienste → PV-Überschussregelung** die **Optionen**. Gib jedem Gerät, das an der Verteilung teilnehmen soll, eine Priorität ab **1** und eine **Leistungsgrenze in Watt**. Die Geräte müssen denselben Netzsensor verwenden. **Priorität 1** wird zuerst berücksichtigt, **Priorität 2** erhält den verbleibenden Überschuss bis zu ihrer Grenze. Mit **Priorität 0** bleibt das Gerät in der bisherigen Einzelregelung.

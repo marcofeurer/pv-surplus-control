@@ -24,3 +24,8 @@ REGISTER_MAX = 65535
 SOURCE_MAX_AGE = 15
 DEFAULT_POWER_LIMIT = 3000
 ELWA_POWER_MAX = 3500
+
+
+def device_identifier(entry_id: str, output: str) -> tuple[str, str]:
+    """Return the stable Home Assistant identifier for a device."""
+    return DOMAIN, f"{entry_id}_{output}"

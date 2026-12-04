@@ -9,11 +9,12 @@ from unittest.mock import Mock
 
 import pytest
 from aiohttp import ClientError, ClientSession
+from homeassistant.components.config import device_registry as device_registry_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, CONF_VERIFY_SSL, STATE_UNAVAILABLE
 from homeassistant.core import State
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import entity_registry
+from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.util import dt as dt_util
 from pymodbus.client import AsyncModbusTcpClient
 
@@ -37,6 +38,7 @@ from custom_components.pv_surplus_control.const import (
     MODE_EXPORT,
     MODE_OFF,
     MODE_WITHOUT_BATTERY,
+    device_identifier,
 )
 
 GRID = "sensor.test_grid"
@@ -422,6 +424,101 @@ async def test_reject_duplicate_targets_and_keep_legacy_controls(hass, devices):
     assert entity(hass, legacy, "switch", "wp_output") == old_switch
     assert hass.states.get(old_switch).state == "on"
     assert legacy.runtime_data.wp_device_id == 3
+
+
+def configured_device(registry, entry, output):
+    return next(
+        device
+        for device in device_registry.async_entries_for_config_entry(
+            registry, entry.entry_id
+        )
+        if device_identifier(entry.entry_id, output) in device.identifiers
+    )
+
+
+async def delete_device(hass, hass_ws_client, entry, output):
+    """Use the same authenticated removal command as the device UI."""
+    registry = device_registry.async_get(hass)
+    device = configured_device(registry, entry, output)
+    assert entry.supports_remove_device
+
+    device_registry_api.async_setup(hass)
+    ws = await hass_ws_client()
+    await ws.send_json(
+        {
+            "id": 1,
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": entry.entry_id,
+            "device_id": device.id,
+        }
+    )
+    result = await ws.receive_json()
+    assert result["success"], result
+    await hass.async_block_till_done()
+    assert registry.async_get(device.id) is None
+    assert entity(hass, entry, "switch", f"{output}_output") is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    ("step", "output", "connection", "protocol_history"),
+    [
+        ("elwa", ELWA, {CONF_ELWA_URL: "elwa.example"}, "http_requests"),
+        ("modbus", HEAT_PUMP, {CONF_WP_HOST: "wp.example"}, "modbus_writes"),
+    ],
+)
+async def test_delete_standalone_device_removes_entry(
+    hass, hass_ws_client, devices, step, output, connection, protocol_history
+):
+    set_sources(hass)
+    settings = {CONF_GRID_SENSOR: GRID, **connection}
+    entry = await add_device(hass, step, settings)
+    await call(hass, entity(hass, entry, "switch", f"{output}_output"), "turn_on")
+    await tick(entry.runtime_data)
+    commands = getattr(devices, protocol_history)
+    assert commands
+
+    await delete_device(hass, hass_ws_client, entry, output)
+    assert hass.config_entries.async_get_entry(entry.entry_id) is None
+    await hass.data[_SCHEDULER].async_run_cycle()
+    assert len(commands) == 1
+    await add_device(hass, step, settings)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(("removed", "kept"), [(HEAT_PUMP, ELWA), (ELWA, HEAT_PUMP)])
+async def test_delete_one_device_from_legacy_pair(
+    hass, hass_ws_client, devices, removed, kept
+):
+    set_sources(hass)
+    entry = await connect(hass)
+    await priority_options(hass, entry, wp_priority=1, elwa_priority=2)
+    old_switch = entity(hass, entry, "switch", f"{kept}_output")
+    registry = device_registry.async_get(hass)
+    kept_device = configured_device(registry, entry, kept)
+    for output in (HEAT_PUMP, ELWA):
+        await call(hass, entity(hass, entry, "switch", f"{output}_output"), "turn_on")
+    await run_shared_cycle(hass, entry)
+
+    await delete_device(hass, hass_ws_client, entry, removed)
+    assert hass.config_entries.async_get_entry(entry.entry_id) is entry
+    assert CONF_GRID_SENSOR in entry.data
+    assert (CONF_WP_HOST in entry.data) == (kept == HEAT_PUMP)
+    assert (CONF_ELWA_URL in entry.data) == (kept == ELWA)
+    assert entry.runtime_data.enabled == {kept: True}
+    assert f"{removed}_priority" not in entry.options
+    assert entry.options[f"{kept}_priority"] == (1 if kept == HEAT_PUMP else 2)
+    current = registry.async_get(kept_device.id)
+    assert current is not None and current.name == kept_device.name
+    assert entity(hass, entry, "switch", f"{kept}_output") == old_switch
+
+    devices.modbus_writes.clear()
+    devices.http_requests.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await run_shared_cycle(hass, entry)
+    assert bool(devices.modbus_writes) == (kept == HEAT_PUMP)
+    assert bool(devices.http_requests) == (kept == ELWA)
+    assert entity(hass, entry, "switch", f"{removed}_output") is None
 
 
 async def priority_options(hass, entry, **settings):
