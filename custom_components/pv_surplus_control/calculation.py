@@ -56,7 +56,7 @@ def heat_pump_target(
 ) -> Target:
     """Calculate a uint16 setpoint with zero fallback for invalid inputs."""
     if mode == MODE_OFF:
-        return Target(0, "AUS → 0 W; ELWA arbeitet unabhängig", (grid,))
+        return Target(0, "AUS → 0 W", (grid,))
 
     if mode == MODE_WITHOUT_BATTERY:
         sources = (*pv, house) if house else pv

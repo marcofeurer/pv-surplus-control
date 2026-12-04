@@ -24,14 +24,12 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add the setpoint, Modbus readback, ELWA PID and HTTPS status."""
-    async_add_entities(
-        [
-            HeatPumpTarget(entry),
-            HeatPumpRegister(entry),
-            ElwaPid(entry),
-            ElwaStatus(entry),
-        ]
-    )
+    entities = []
+    if HEAT_PUMP in entry.runtime_data.enabled:
+        entities.extend((HeatPumpTarget(entry), HeatPumpRegister(entry)))
+    if ELWA in entry.runtime_data.enabled:
+        entities.extend((ElwaPid(entry), ElwaStatus(entry)))
+    async_add_entities(entities)
 
 
 class SurplusPowerSensor(SurplusEntity, SensorEntity):
@@ -68,20 +66,27 @@ class HeatPumpTarget(SurplusPowerSensor):
 
 
 class HeatPumpRegister(SurplusPowerSensor):
-    """Readback of holding register 1000."""
+    """Readback of the configured holding register."""
 
     _attr_translation_key = "wp_register"
 
     def __init__(self, entry: SurplusEntry) -> None:
         super().__init__(entry, HEAT_PUMP, "wp_register")
+        self._attr_translation_placeholders = {
+            "register": str(self.coordinator.wp_register)
+        }
 
     @property
     def native_value(self) -> int | None:
         return self.coordinator.data.register
 
     @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        return {"status": self.coordinator.data.register_status}
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "status": self.coordinator.data.register_status,
+            "device_id": self.coordinator.wp_device_id,
+            "register": self.coordinator.wp_register,
+        }
 
 
 class ElwaPid(SurplusPowerSensor):

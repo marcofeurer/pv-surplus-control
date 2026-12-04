@@ -1,12 +1,14 @@
 """Local Modbus-TCP transport for the WP and HTTPS transport for ELWA."""
 
-from asyncio import timeout
+from asyncio import CancelledError, Lock, timeout
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
-from .const import DEVICE_ID, REGISTER_MAX, WP_REGISTER
+from .const import DEFAULT_DEVICE_ID, DEFAULT_REGISTER, REGISTER_MAX
 
 
 class TransportError(Exception):
@@ -14,41 +16,46 @@ class TransportError(Exception):
 
 
 class HeatPumpClient:
-    """Read and write the fixed M-TEC holding register."""
+    """Serialize M-TEC register operations on one Modbus TCP endpoint."""
 
     def __init__(self, host: str, port: int) -> None:
         self._client = AsyncModbusTcpClient(
             port=port, host=host, timeout=2, retries=0, reconnect_delay=0
         )
+        self._lock = Lock()
 
-    async def async_write(self, watts: int) -> None:
+    async def async_write(
+        self,
+        watts: int,
+        *,
+        device_id: int = DEFAULT_DEVICE_ID,
+        register: int = DEFAULT_REGISTER,
+    ) -> None:
         """Write one uint16 holding register with function code 6."""
         if not 0 <= watts <= REGISTER_MAX:
             raise ValueError("WP setpoint must be an unsigned 16-bit integer")
         try:
-            async with timeout(2):
-                await self._async_connect()
-                response = await self._client.write_register(
-                    WP_REGISTER, watts, device_id=DEVICE_ID
+            async with self._async_connection() as client:
+                response = await client.write_register(
+                    register, watts, device_id=device_id
                 )
         except (ModbusException, OSError, TimeoutError) as err:
-            self.close()
             raise TransportError("Modbus-Schreibzugriff fehlgeschlagen") from err
         if response.isError():
             raise TransportError(
                 f"Modbus-Schreibfehler {getattr(response, 'exception_code', '?')}"
             )
 
-    async def async_read(self) -> int:
+    async def async_read(
+        self, *, device_id: int = DEFAULT_DEVICE_ID, register: int = DEFAULT_REGISTER
+    ) -> int:
         """Read back the current holding register with function code 3."""
         try:
-            async with timeout(2):
-                await self._async_connect()
-                response = await self._client.read_holding_registers(
-                    WP_REGISTER, count=1, device_id=DEVICE_ID
+            async with self._async_connection() as client:
+                response = await client.read_holding_registers(
+                    register, count=1, device_id=device_id
                 )
         except (ModbusException, OSError, TimeoutError) as err:
-            self.close()
             raise TransportError("Modbus-Lesezugriff fehlgeschlagen") from err
         if response.isError():
             raise TransportError(
@@ -58,10 +65,22 @@ class HeatPumpClient:
             raise TransportError("Modbus-Antwort enthält keinen Registerwert")
         return response.registers[0]
 
-    async def _async_connect(self) -> None:
-        if not self._client.connected and not await self._client.connect():
-            self.close()
-            raise TransportError("Keine Modbus-Verbindung zur Wärmepumpe")
+    @asynccontextmanager
+    async def _async_connection(self) -> AsyncIterator[AsyncModbusTcpClient]:
+        async with timeout(2), self._lock:
+            try:
+                if not self._client.connected and not await self._client.connect():
+                    raise TransportError("Keine Modbus-Verbindung zur Wärmepumpe")
+                yield self._client
+            except (
+                CancelledError,
+                ModbusException,
+                OSError,
+                TimeoutError,
+                TransportError,
+            ):
+                self.close()
+                raise
 
     def close(self) -> None:
         """Close the TCP connection and cancel reconnect attempts."""

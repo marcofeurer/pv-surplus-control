@@ -4,11 +4,13 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from types import MappingProxyType
 from unittest.mock import Mock
 
 import pytest
 from aiohttp import ClientSession
-from homeassistant.const import CONF_VERIFY_SSL, STATE_UNAVAILABLE
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_NAME, CONF_VERIFY_SSL, STATE_UNAVAILABLE
 from homeassistant.core import State
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry
@@ -24,8 +26,10 @@ from custom_components.pv_surplus_control.const import (
     CONF_GRID_SENSOR,
     CONF_HOUSE_SENSOR,
     CONF_PV_SENSORS,
+    CONF_WP_DEVICE_ID,
     CONF_WP_HOST,
     CONF_WP_PORT,
+    CONF_WP_REGISTER,
     DOMAIN,
     ELWA,
     HEAT_PUMP,
@@ -41,9 +45,9 @@ SETTINGS = {
     CONF_GRID_SENSOR: GRID,
     CONF_PV_SENSORS: list(PV),
     CONF_HOUSE_SENSOR: HOUSE,
-    CONF_WP_HOST: "WP.EXAMPLE",
+    CONF_WP_HOST: "wp.example",
     CONF_WP_PORT: 502,
-    CONF_ELWA_URL: "https://elwa.example:443/control.html",
+    CONF_ELWA_URL: "https://elwa.example",
     CONF_VERIFY_SSL: False,
 }
 
@@ -70,6 +74,7 @@ class Devices:
         self.http_status = 200
         self.modbus_error = 0
         self.modbus_wait = None
+        self.closed_modbus = []
 
     async def write(self, address, value, *, device_id):
         self.modbus_writes.append((address, value, device_id))
@@ -105,6 +110,11 @@ def devices(monkeypatch):
         lambda _, *a, **kw: result.read(*a, **kw),
     )
     monkeypatch.setattr(ClientSession, "get", lambda _, *a, **kw: result.get(*a, **kw))
+    monkeypatch.setattr(
+        AsyncModbusTcpClient,
+        "close",
+        lambda client: result.closed_modbus.append(client),
+    )
     return result
 
 
@@ -116,16 +126,39 @@ def set_sources(hass):
 
 
 async def connect(hass):
-    """Run the complete config flow in a HA instance."""
-    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    """Load data saved by the original paired integration."""
+    entry = ConfigEntry(
+        data=SETTINGS,
+        discovery_keys=MappingProxyType({}),
+        domain=DOMAIN,
+        minor_version=1,
+        options={},
+        source="user",
+        subentries_data=None,
+        title="PV-Überschussregelung",
+        unique_id=None,
+        version=1,
+    )
+    await hass.config_entries.async_add(entry)
+    await asyncio.gather(*entry.runtime_data._tasks.values())
+    return entry
+
+
+async def device_form(hass, step):
+    """Open the add-device menu and select a protocol."""
+    menu = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert menu["type"] is FlowResultType.MENU
+    form = await hass.config_entries.flow.async_configure(
+        menu["flow_id"], {"next_step_id": step}
+    )
     assert form["type"] is FlowResultType.FORM
-    invalid = SETTINGS | {CONF_ELWA_URL: "http://elwa.example"}
-    result = await hass.config_entries.flow.async_configure(form["flow_id"], invalid)
-    assert result["errors"] == {CONF_ELWA_URL: "invalid_address"}
-    result = await hass.config_entries.flow.async_configure(form["flow_id"], SETTINGS)
+    return form["flow_id"]
+
+
+async def add_device(hass, step, setup):
+    flow_id = await device_form(hass, step)
+    result = await hass.config_entries.flow.async_configure(flow_id, setup)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"][CONF_ELWA_URL] == "https://elwa.example"
-    assert result["data"][CONF_WP_HOST] == "wp.example"
     await hass.async_block_till_done()
     entry = result["result"]
     await asyncio.gather(*entry.runtime_data._tasks.values())
@@ -245,6 +278,136 @@ async def test_slow_modbus_does_not_block_or_duplicate_elwa(hass, devices):
     assert len(devices.http_requests) == 2
     devices.modbus_wait.set()
     await controller._tasks[HEAT_PUMP]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_two_modbus_and_two_https_devices(hass, devices):
+    set_sources(hass)
+    other_grid = "sensor.other_grid"
+    hass.states.async_set(other_grid, "-450", {"unit_of_measurement": "W"})
+    first_wp = await add_device(
+        hass, "modbus", {CONF_GRID_SENSOR: GRID, CONF_WP_HOST: "WP.EXAMPLE"}
+    )
+    second_wp = await add_device(
+        hass,
+        "modbus",
+        {
+            CONF_NAME: "Wärmepumpe Garage",
+            CONF_GRID_SENSOR: other_grid,
+            CONF_WP_HOST: "wp.example",
+            CONF_WP_DEVICE_ID: 2,
+            CONF_WP_REGISTER: 1400,
+        },
+    )
+    first_elwa = await add_device(
+        hass, "elwa", {CONF_GRID_SENSOR: GRID, CONF_ELWA_URL: "elwa.example"}
+    )
+    second_elwa = await add_device(
+        hass,
+        "elwa",
+        {
+            CONF_GRID_SENSOR: other_grid,
+            CONF_ELWA_URL: "https://other-elwa.example:8443/control.html",
+            CONF_VERIFY_SSL: False,
+        },
+    )
+    assert first_wp.runtime_data._wp is second_wp.runtime_data._wp
+    assert second_wp.title == "Wärmepumpe Garage"
+    assert entity(hass, first_wp, "sensor", "elwa_http") is None
+    assert entity(hass, first_elwa, "select", "wp_mode") is None
+    assert devices.modbus_writes == devices.http_requests == []
+    assert devices.reads == [(1000, 1, 1), (1400, 1, 2)]
+    second_register = hass.states.get(entity(hass, second_wp, "sensor", "wp_register"))
+    assert second_register.attributes["register"] == 1400
+    assert second_register.attributes["device_id"] == 2
+    assert "1400" in second_register.name
+
+    devices.modbus_wait = asyncio.Event()
+    for entry, output in (
+        (first_wp, HEAT_PUMP),
+        (second_wp, HEAT_PUMP),
+        (first_elwa, ELWA),
+        (second_elwa, ELWA),
+    ):
+        await call(hass, entity(hass, entry, "switch", f"{output}_output"), "turn_on")
+        entry.runtime_data.async_tick(dt_util.utcnow())
+
+    await asyncio.gather(
+        first_elwa.runtime_data._tasks[ELWA], second_elwa.runtime_data._tasks[ELWA]
+    )
+    assert devices.modbus_writes == [(1000, 1500, 1)]
+    assert devices.http_requests == [
+        ("https://elwa.example/control.html", {"pid_power": "1500"}, True, False),
+        (
+            "https://other-elwa.example:8443/control.html",
+            {"pid_power": "450"},
+            False,
+            False,
+        ),
+    ]
+    devices.modbus_wait.set()
+    await asyncio.gather(
+        first_wp.runtime_data._tasks[HEAT_PUMP],
+        second_wp.runtime_data._tasks[HEAT_PUMP],
+    )
+    assert devices.modbus_writes == [(1000, 1500, 1), (1400, 450, 2)]
+
+    assert await hass.config_entries.async_unload(first_wp.entry_id)
+    assert devices.closed_modbus == []
+    await tick(second_wp.runtime_data)
+    assert devices.modbus_writes[-1] == (1400, 450, 2)
+    assert await hass.config_entries.async_unload(second_wp.entry_id)
+    assert len(devices.closed_modbus) == 1
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_reject_duplicate_targets_and_keep_legacy_controls(hass, devices):
+    set_sources(hass)
+    legacy = await connect(hass)
+    old_switch = entity(hass, legacy, "switch", "wp_output")
+    await call(hass, old_switch, "turn_on")
+    for step, setup in (
+        ("modbus", {CONF_GRID_SENSOR: GRID, CONF_WP_HOST: "WP.EXAMPLE."}),
+        (
+            "elwa",
+            {
+                CONF_GRID_SENSOR: GRID,
+                CONF_ELWA_URL: "https://elwa.example:443/control.html",
+            },
+        ),
+    ):
+        flow_id = await device_form(hass, step)
+        result = await hass.config_entries.flow.async_configure(flow_id, setup)
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
+
+    flow_id = await device_form(hass, "elwa")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_GRID_SENSOR: GRID, CONF_ELWA_URL: "http://other.example"}
+    )
+    assert result["errors"] == {CONF_ELWA_URL: "invalid_address"}
+    additional = await add_device(
+        hass, "elwa", {CONF_GRID_SENSOR: GRID, CONF_ELWA_URL: "https://other.example"}
+    )
+    form = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "reconfigure", "entry_id": additional.entry_id}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {CONF_GRID_SENSOR: GRID, CONF_ELWA_URL: "https://elwa.example"}
+    )
+    assert result["reason"] == "already_configured"
+
+    form = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "reconfigure", "entry_id": legacy.entry_id}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"], SETTINGS | {CONF_WP_DEVICE_ID: 3}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entity(hass, legacy, "switch", "wp_output") == old_switch
+    assert hass.states.get(old_switch).state == "on"
+    assert legacy.runtime_data.wp_device_id == 3
 
 
 @pytest.mark.parametrize(

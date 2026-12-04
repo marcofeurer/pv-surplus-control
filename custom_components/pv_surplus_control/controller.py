@@ -1,4 +1,4 @@
-"""Schedule the two outputs and publish their calculated and confirmed states."""
+"""Schedule configured outputs and publish their calculated and confirmed states."""
 
 import asyncio
 import logging
@@ -17,6 +17,10 @@ from .const import (
     CONF_GRID_SENSOR,
     CONF_HOUSE_SENSOR,
     CONF_PV_SENSORS,
+    CONF_WP_DEVICE_ID,
+    CONF_WP_REGISTER,
+    DEFAULT_DEVICE_ID,
+    DEFAULT_REGISTER,
     DOMAIN,
     ELWA,
     HEAT_PUMP,
@@ -50,13 +54,17 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
-        wp: HeatPumpClient,
-        elwa: ElwaClient,
+        wp: HeatPumpClient | None,
+        elwa: ElwaClient | None,
+        release_wp: CALLBACK_TYPE | None,
     ) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title)
         self._wp = wp
+        self._release_wp = release_wp
         self._elwa = elwa
-        self.elwa_url = elwa.url
+        self.elwa_url = elwa.url if elwa else None
+        self.wp_device_id = entry.data.get(CONF_WP_DEVICE_ID, DEFAULT_DEVICE_ID)
+        self.wp_register = entry.data.get(CONF_WP_REGISTER, DEFAULT_REGISTER)
         self._grid = entry.data[CONF_GRID_SENSOR]
         self._pv = tuple(entry.data.get(CONF_PV_SENSORS, ()))
         self._house = entry.data.get(CONF_HOUSE_SENSOR)
@@ -64,7 +72,9 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         mode = entry.options.get("mode")
         self.mode = mode if mode in MODES else MODE_EXPORT
         self.enabled = {
-            output: entry.options.get(output) is True for output in (HEAT_PUMP, ELWA)
+            output: entry.options.get(output) is True
+            for output, client in ((HEAT_PUMP, wp), (ELWA, elwa))
+            if client is not None
         }
         self.data = Snapshot()
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -102,7 +112,9 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        self._wp.close()
+        if self._release_wp is not None:
+            self._release_wp()
+            self._release_wp = None
 
     @callback
     def async_set_mode(self, mode: str) -> None:
@@ -129,17 +141,19 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
 
     @callback
     def _refresh_targets(self, now: datetime) -> None:
-        self._publish(
-            wp=heat_pump_target(
+        changes = {}
+        if self._wp is not None:
+            changes["wp"] = heat_pump_target(
                 self.hass.states,
                 mode=self.mode,
                 grid=self._grid,
                 pv=self._pv,
                 house=self._house,
                 now=now,
-            ),
-            elwa=elwa_target(self.hass.states, self._grid),
-        )
+            )
+        if self._elwa is not None:
+            changes["elwa"] = elwa_target(self.hass.states, self._grid)
+        self._publish(**changes)
 
     @callback
     def async_tick(self, _now: datetime) -> None:
@@ -147,27 +161,33 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         self._refresh_targets(dt_util.utcnow())
         now = self.hass.loop.time()
         read_due = now >= self._next_register_read
-        if (self.enabled[HEAT_PUMP] or read_due) and self._idle(HEAT_PUMP):
+        if (
+            self._wp is not None
+            and (self.enabled[HEAT_PUMP] or read_due)
+            and self._idle(HEAT_PUMP)
+        ):
             if read_due:
                 self._next_register_read = now + 30
             self._tasks[HEAT_PUMP] = self.hass.async_create_background_task(
-                self._async_heat_pump(read_due), f"{DOMAIN} Modbus"
+                self._async_heat_pump(self._wp, read_due), f"{DOMAIN} Modbus"
             )
-        if self.enabled[ELWA] and self._idle(ELWA):
+        if self._elwa is not None and self.enabled[ELWA] and self._idle(ELWA):
             self._tasks[ELWA] = self.hass.async_create_background_task(
-                self._async_elwa(), f"{DOMAIN} ELWA"
+                self._async_elwa(self._elwa), f"{DOMAIN} ELWA"
             )
 
     def _idle(self, output: str) -> bool:
         task = self._tasks.get(output)
         return task is None or task.done()
 
-    async def _async_heat_pump(self, read_due: bool) -> None:
+    async def _async_heat_pump(self, client: HeatPumpClient, read_due: bool) -> None:
         if self.enabled[HEAT_PUMP]:
             target = self.data.wp.watts
             assert target is not None
             try:
-                await self._wp.async_write(target)
+                await client.async_write(
+                    target, device_id=self.wp_device_id, register=self.wp_register
+                )
             except TransportError as err:
                 status = str(err)
             else:
@@ -177,7 +197,9 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
 
         if read_due:
             try:
-                register = await self._wp.async_read()
+                register = await client.async_read(
+                    device_id=self.wp_device_id, register=self.wp_register
+                )
             except TransportError as err:
                 self._publish(register=None, register_status=str(err))
             else:
@@ -185,7 +207,7 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
                     register=register, register_status="Register zurückgelesen"
                 )
 
-    async def _async_elwa(self) -> None:
+    async def _async_elwa(self, client: ElwaClient) -> None:
         if not self.enabled[ELWA]:
             return
         target = self.data.elwa.watts
@@ -196,7 +218,7 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
             return
 
         try:
-            code = await self._elwa.async_send(target)
+            code = await client.async_send(target)
         except TransportError as err:
             if self.enabled[ELWA]:
                 self._publish(elwa_status=str(err), elwa_http_code=None)

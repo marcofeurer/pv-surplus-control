@@ -16,8 +16,9 @@ class SurplusEntity(CoordinatorEntity[SurplusController]):
     def __init__(self, entry: SurplusEntry, output: str, key: str) -> None:
         super().__init__(entry.runtime_data)
         self._attr_unique_id = f"{entry.entry_id}_{key}"
+        default_name = "ELWA" if output == ELWA else "Wärmepumpe"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{output}")},
-            name="ELWA" if output == ELWA else "Wärmepumpe",
+            name=entry.title if len(entry.runtime_data.enabled) == 1 else default_name,
             manufacturer="my-PV" if output == ELWA else "M-TEC",
         )

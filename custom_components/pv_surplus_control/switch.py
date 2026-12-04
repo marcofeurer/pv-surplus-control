@@ -7,7 +7,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SurplusEntry
-from .const import ELWA, HEAT_PUMP
 from .entity import SurplusEntity
 
 PARALLEL_UPDATES = 0
@@ -19,7 +18,9 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add two independent write-enable switches."""
-    async_add_entities([OutputSwitch(entry, HEAT_PUMP), OutputSwitch(entry, ELWA)])
+    async_add_entities(
+        [OutputSwitch(entry, output) for output in entry.runtime_data.enabled]
+    )
 
 
 class OutputSwitch(SurplusEntity, SwitchEntity):

@@ -3,26 +3,47 @@
     "step": {
       "user": {
         "title": "PV-Überschussregelung einrichten",
-        "description": "Wähle die Leistungssensoren und gib die lokalen Geräteadressen ein. PV-Erzeugung und Hausverbrauch werden für den Modus OHNE_BATTERIE benötigt.",
+        "menu_options": {
+          "modbus": "M-TEC Wärmepumpe (Modbus TCP)",
+          "elwa": "my-PV ELWA (HTTPS)"
+        }
+      },
+      "reconfigure": {
+        "title": "PV-Überschussregelung ändern",
+        "description": "Passe Messquellen und Verbindungsdaten für den Eintrag an.",
         "data": {
+          "name": "Gerätename",
           "grid_sensor": "Netzleistung (Bezug positiv, Einspeisung negativ)",
           "pv_sensors": "PV-Erzeugungssensoren",
           "house_sensor": "Hausverbrauch",
           "wp_host": "Wärmepumpe (Hostname oder IP-Adresse)",
           "wp_port": "Modbus-TCP-Port",
           "elwa_url": "ELWA (HTTPS-Adresse)",
-          "verify_ssl": "HTTPS-Zertifikat der ELWA prüfen"
+          "verify_ssl": "HTTPS-Zertifikat der ELWA prüfen",
+          "wp_device_id": "Modbus-Geräte-ID",
+          "wp_register": "Holding-Register für die Überschussleistung"
         }
       },
-      "reconfigure": {
-        "title": "PV-Überschussregelung ändern",
-        "description": "Wähle die Leistungssensoren und gib die lokalen Geräteadressen ein. PV-Erzeugung und Hausverbrauch werden für den Modus OHNE_BATTERIE benötigt.",
+      "modbus": {
+        "title": "Modbus-Gerät hinzufügen",
+        "description": "Wähle die Messquellen für diese Wärmepumpe. PV-Erzeugung und Hausverbrauch werden für den Modus OHNE_BATTERIE benötigt.",
         "data": {
+          "name": "Gerätename",
           "grid_sensor": "Netzleistung (Bezug positiv, Einspeisung negativ)",
           "pv_sensors": "PV-Erzeugungssensoren",
           "house_sensor": "Hausverbrauch",
           "wp_host": "Wärmepumpe (Hostname oder IP-Adresse)",
           "wp_port": "Modbus-TCP-Port",
+          "wp_device_id": "Modbus-Geräte-ID",
+          "wp_register": "Holding-Register für die Überschussleistung"
+        }
+      },
+      "elwa": {
+        "title": "ELWA hinzufügen",
+        "description": "Wähle eine Messquelle und gib die lokale HTTPS-Adresse dieser ELWA ein.",
+        "data": {
+          "name": "Gerätename",
+          "grid_sensor": "Netzleistung (Bezug positiv, Einspeisung negativ)",
           "elwa_url": "ELWA (HTTPS-Adresse)",
           "verify_ssl": "HTTPS-Zertifikat der ELWA prüfen"
         }
@@ -32,8 +53,8 @@
       "invalid_address": "Gib eine gültige lokale Geräteadresse ein. Die ELWA benötigt HTTPS."
     },
     "abort": {
-      "single_instance_allowed": "Die PV-Überschussregelung ist bereits eingerichtet.",
-      "reconfigure_successful": "Messquellen und Geräteadressen wurden aktualisiert."
+      "reconfigure_successful": "Messquellen und Geräteadressen wurden aktualisiert.",
+      "already_configured": "Dieser Geräteendpunkt ist bereits eingerichtet."
     }
   },
   "entity": {
@@ -42,7 +63,7 @@
         "name": "Überschuss-Sollwert"
       },
       "wp_register": {
-        "name": "Überschussregister 1000"
+        "name": "Überschussregister {register}"
       },
       "elwa_pid": {
         "name": "PID-Netzleistung"
