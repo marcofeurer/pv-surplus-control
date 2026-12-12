@@ -44,6 +44,7 @@ class PowerRequest:
     available_again: float = 0
     pv_surplus: Target | None = None
     reason: str = ""
+    reserve_first: bool = False
 
 
 def allocate_surplus(
@@ -59,6 +60,7 @@ def allocate_surplus(
 
     allocations = {}
     allocated = 0
+    blocking_wp_priority: int | None = None
     for request in sorted(
         requests,
         key=lambda item: (item.rank, item.key[0], item.key[1] == ELWA),
@@ -73,12 +75,25 @@ def allocate_surplus(
             sources = request.pv_surplus.sources
             reason = request.reason
 
+        if (
+            not reason
+            and blocking_wp_priority is not None
+            and request.rank > blocking_wp_priority
+        ):
+            reason = f"Warte auf Wärmepumpe mit Priorität {blocking_wp_priority} → 0 W"
+
         watts = 0
         if not reason and budget is not None and isfinite(budget):
             # Deduct all higher-priority allocations from the current budget.
             remaining = floor(max(0, budget - allocated))
             watts = min(remaining, request.limit)
             allocated += watts
+
+        if request.reserve_first and blocking_wp_priority is None and (
+            reason or watts < request.limit
+        ):
+            blocking_wp_priority = request.rank
+
         status = reason if reason else f"Priorität {request.rank} → {watts} W"
         allocations[request.key] = Target(watts, status, sources, budget)
     return allocations

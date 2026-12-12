@@ -7,7 +7,7 @@ from datetime import datetime
 from math import floor
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_ON
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_OFF, STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -154,13 +154,11 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
         """Get current priority settings without reloading the device."""
         return PrioritySettings.from_options(self._entry.options, output)
 
-    def _ready(self, entity_id: str) -> bool:
+    def _permission_state(self, entity_id: str) -> str | None:
         state = self.hass.states.get(entity_id)
-        return (
-            state is not None
-            and state.state == STATE_ON
-            and not state.attributes.get("restored")
-        )
+        if state is None or state.attributes.get("restored"):
+            return None
+        return state.state
 
     def calculate_targets(self, now: datetime) -> dict[str, Target]:
         """Read the input sensors before deciding what each device can receive."""
@@ -192,6 +190,17 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
                 continue
             limit = settings.power_limit
             recoverable = 0.0
+            permission = (
+                self._permission_state(settings.ready_sensor)
+                if settings.ready_sensor
+                else None
+            )
+            reserve_first = (
+                output == HEAT_PUMP
+                and enabled
+                and self.mode != MODE_OFF
+                and permission != STATE_OFF
+            )
             pv_surplus = (
                 targets[output]
                 if output == HEAT_PUMP and self.mode == MODE_WITHOUT_BATTERY
@@ -200,7 +209,7 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
             reason = ""
             if not enabled:
                 reason = _DISABLED
-            elif settings.ready_sensor and not self._ready(settings.ready_sensor):
+            elif settings.ready_sensor and permission != STATE_ON:
                 reason = "Freigabesensor nicht aktiv → 0 W"
             elif output == ELWA:
                 if elwa_power is None:
@@ -227,6 +236,7 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
                     available_again=recoverable,
                     pv_surplus=pv_surplus,
                     reason=reason,
+                    reserve_first=reserve_first,
                 )
             )
         return requests

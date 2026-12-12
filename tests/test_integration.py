@@ -632,6 +632,10 @@ async def test_battery_charging_does_not_block_prioritized_heat_pump(hass, devic
     hass.states.async_set(HOUSE, "unavailable")
     await run_shared_cycle(hass, wp, elwa)
     assert devices.modbus_writes[-1] == (1000, 0, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
+
+    await call(hass, wp_mode, "select_option", option=MODE_OFF)
+    await run_shared_cycle(hass, wp, elwa)
     assert devices.http_requests[-1][1] == {"power": "500"}
 
 
@@ -647,10 +651,32 @@ async def test_prioritized_devices_share_overlapping_pv_and_export(hass, devices
         "select_option",
         option=MODE_WITHOUT_BATTERY,
     )
-    await priority_options(hass, pair, wp_priority=1, elwa_priority=2)
+    await priority_options(
+        hass, pair, wp_priority=1, wp_power_limit=1500, elwa_priority=2
+    )
     await run_shared_cycle(hass, pair)
     assert devices.modbus_writes[-1] == (1000, 1350, 1)
-    assert devices.http_requests[-1][1] == {"power": "150"}
+    assert devices.http_requests[-1][1] == {"power": "0"}
+    http = entity(hass, pair, "sensor", "elwa_http")
+    assert "Wärmepumpe" in hass.states.get(http).attributes["regelstatus"]
+
+    # Meeting the heat pump's reservation exactly leaves the heater at zero.
+    hass.states.async_set(HOUSE, "850", {"unit_of_measurement": "W"})
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 1500, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
+
+    hass.states.async_set(HOUSE, "550", {"unit_of_measurement": "W"})
+    hass.states.async_set(GRID, "-1800", {"unit_of_measurement": "W"})
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 1500, 1)
+    assert devices.http_requests[-1][1] == {"power": "300"}
+
+    hass.states.async_set(HOUSE, "1000", {"unit_of_measurement": "W"})
+    hass.states.async_set(GRID, "-1500", {"unit_of_measurement": "W"})
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 1350, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
 
     await priority_options(
         hass, pair, wp_priority=2, elwa_priority=1, elwa_power_limit=500
@@ -698,6 +724,20 @@ async def test_independent_groups_and_devices_without_permission(hass, devices):
         {"power": "900"},
         {"power": "900"},
     ]
+
+    for sensor, restored_value in (
+        ("sensor.wp_power", "400"),
+        ("binary_sensor.wp_allowed", "on"),
+    ):
+        attributes = hass.states.get(sensor).attributes
+        hass.states.async_set(sensor, "unavailable", attributes)
+        await run_shared_cycle(hass, wp, first, second)
+        assert devices.modbus_writes[-1] == (1000, 0, 1)
+        assert [request[1] for request in devices.http_requests[-2:]] == [
+            {"power": "0"},
+            {"power": "900"},
+        ]
+        hass.states.async_set(sensor, restored_value, attributes)
 
     hass.states.async_set("binary_sensor.wp_allowed", "off")
     await run_shared_cycle(hass, wp, first, second)
