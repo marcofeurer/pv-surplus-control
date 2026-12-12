@@ -580,6 +580,87 @@ async def test_prioritized_pair_with_feedback_and_power_limit(hass, devices):
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+async def test_battery_charging_does_not_block_prioritized_heat_pump(hass, devices):
+    set_sources(hass)
+    hass.states.async_set(GRID, "-500", {"unit_of_measurement": "W"})
+    wp = await add_device(
+        hass,
+        "modbus",
+        {
+            CONF_GRID_SENSOR: GRID,
+            CONF_WP_HOST: "wp.example",
+            CONF_PV_SENSORS: list(PV),
+            CONF_HOUSE_SENSOR: HOUSE,
+        },
+    )
+    elwa = await add_device(
+        hass, "elwa", {CONF_GRID_SENSOR: GRID, CONF_ELWA_URL: "elwa.example"}
+    )
+    await priority_options(hass, wp, wp_priority=1, wp_power_limit=2000)
+    await priority_options(hass, elwa, elwa_priority=2)
+    await call(hass, entity(hass, wp, "switch", "wp_output"), "turn_on")
+    await call(hass, entity(hass, elwa, "switch", "elwa_output"), "turn_on")
+    wp_mode = entity(hass, wp, "select", "wp_mode")
+    await call(hass, wp_mode, "select_option", option=MODE_OFF)
+    await run_shared_cycle(hass, wp, elwa)
+    assert devices.http_requests[-1][1] == {"power": "500"}
+
+    # The heater is still drawing 500 W and the battery takes the rest.
+    devices.elwa_feedback = {"power": 500}
+    hass.states.async_set(HOUSE, "1500", {"unit_of_measurement": "W"})
+    hass.states.async_set(GRID, "0", {"unit_of_measurement": "W"})
+    await call(hass, wp_mode, "select_option", option=MODE_WITHOUT_BATTERY)
+    await run_shared_cycle(hass, wp, elwa)
+    assert devices.modbus_writes[-1] == (1000, 1350, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
+
+    # With the heater off, charging still leaves no export for the grid meter.
+    devices.elwa_feedback = {"power": 0}
+    hass.states.async_set(HOUSE, "1000", {"unit_of_measurement": "W"})
+    await run_shared_cycle(hass, wp, elwa)
+    assert devices.modbus_writes[-1] == (1000, 1350, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
+
+    hass.states.async_set(GRID, "unavailable")
+    await run_shared_cycle(hass, wp, elwa)
+    assert devices.modbus_writes[-1] == (1000, 1350, 1)
+    assert devices.http_requests[-1][1] == {"power": "0"}
+    target = hass.states.get(entity(hass, wp, "sensor", "wp_target"))
+    assert target.attributes["quellen"] == [*PV, HOUSE]
+
+    hass.states.async_set(GRID, "-500", {"unit_of_measurement": "W"})
+    hass.states.async_set(HOUSE, "unavailable")
+    await run_shared_cycle(hass, wp, elwa)
+    assert devices.modbus_writes[-1] == (1000, 0, 1)
+    assert devices.http_requests[-1][1] == {"power": "500"}
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_prioritized_devices_share_overlapping_pv_and_export(hass, devices):
+    set_sources(hass)
+    pair = await connect(hass)
+    await call(hass, entity(hass, pair, "switch", "wp_output"), "turn_on")
+    await call(hass, entity(hass, pair, "switch", "elwa_output"), "turn_on")
+    await call(
+        hass,
+        entity(hass, pair, "select", "wp_mode"),
+        "select_option",
+        option=MODE_WITHOUT_BATTERY,
+    )
+    await priority_options(hass, pair, wp_priority=1, elwa_priority=2)
+    await run_shared_cycle(hass, pair)
+    assert devices.modbus_writes[-1] == (1000, 1350, 1)
+    assert devices.http_requests[-1][1] == {"power": "150"}
+
+    await priority_options(
+        hass, pair, wp_priority=2, elwa_priority=1, elwa_power_limit=500
+    )
+    await run_shared_cycle(hass, pair)
+    assert devices.http_requests[-1][1] == {"power": "500"}
+    assert devices.modbus_writes[-1] == (1000, 850, 1)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 async def test_independent_groups_and_devices_without_permission(hass, devices):
     set_sources(hass)
     second_grid = "sensor.second_grid"

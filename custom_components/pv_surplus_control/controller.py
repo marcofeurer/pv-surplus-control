@@ -192,7 +192,11 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
                 continue
             limit = settings.power_limit
             recoverable = 0.0
-            source_limit = None
+            pv_surplus = (
+                targets[output]
+                if output == HEAT_PUMP and self.mode == MODE_WITHOUT_BATTERY
+                else None
+            )
             reason = ""
             if not enabled:
                 reason = _DISABLED
@@ -207,25 +211,22 @@ class SurplusController(DataUpdateCoordinator[Snapshot]):
                 reason = targets[output].status
             elif (raw := targets[output].raw_watts) is None or raw > REGISTER_MAX:
                 reason = targets[output].status
-            else:
-                if self.mode == MODE_WITHOUT_BATTERY:
-                    source_limit = raw
-                if settings.power_sensor:
-                    measured, error = read_watts(
-                        self.hass.states.get(settings.power_sensor), now
-                    )
-                    if measured is None or measured < 0:
-                        reason = f"Wärmepumpen-Istleistung ungültig → 0 W ({error or settings.power_sensor})"
-                    else:
-                        limit = floor(max(0, limit - measured))
+            elif settings.power_sensor:
+                measured, error = read_watts(
+                    self.hass.states.get(settings.power_sensor), now
+                )
+                if measured is None or measured < 0:
+                    reason = f"Wärmepumpen-Istleistung ungültig → 0 W ({error or settings.power_sensor})"
+                else:
+                    limit = floor(max(0, limit - measured))
             requests.append(
                 PowerRequest(
                     (self.entry_id, output),
                     settings.rank,
                     limit,
-                    recoverable,
-                    source_limit,
-                    reason,
+                    available_again=recoverable,
+                    pv_surplus=pv_surplus,
+                    reason=reason,
                 )
             )
         return requests

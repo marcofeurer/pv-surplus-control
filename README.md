@@ -37,9 +37,9 @@ Beispiel bei **2 800 W** verfügbarem Überschuss und Geräten im Stillstand
 | my-PV ELWA | 2 | 3 000 W | 800 W |
 
 - Mit einem optionalen **Freigabesensor** nimmt ein Gerät nur bei Zustand **Ein** an der Verteilung teil. Der Wärmepumpenmodus **AUS** gibt den Überschuss ebenfalls für nachrangige Geräte frei.
-- Ist für die Wärmepumpe ein **Istleistungssensor** ausgewählt, reduziert ihr tatsächlicher Stromverbrauch die noch reservierbare Leistung. Bei **OHNE_BATTERIE** begrenzt zusätzlich der Überschuss aus PV-Erzeugung und Hausverbrauch den Wärmepumpen-Sollwert.
+- Ist für die Wärmepumpe ein **Istleistungssensor** ausgewählt, reduziert ihr tatsächlicher Stromverbrauch die noch reservierbare Leistung. Im Modus **OHNE_BATTERIE** basiert ihr Sollwert auf PV-Erzeugung abzüglich Hausverbrauch. Die Wärmepumpe kann so auch bei 0 W Netzeinspeisung einen Sollwert erhalten, etwa während der Akku lädt. Der Hausverbrauchssensor soll die Hausverbraucher inklusive ELWA erfassen und die Batterieladeleistung ausklammern.
 - Bei der ELWA berücksichtigt die Verteilung die bereits zugeteilte und am Gerät gemessene Leistung. Die ELWA meldet ihre Istleistung über `/data.jsn` und erhält ihren Anteil direkt als Watt-Sollwert. Stelle die Leistungsgrenze entsprechend deinem Gerät ein. [my-PV Steuerungsdokumentation](https://download.my-pv.com/acelwa2/AC_ELWA_2_Documentation-Controls_EN241205.pdf#page=6)
-- Die priorisierten Sollwerte werden bei veralteten oder fehlenden Netzdaten auf 0 W gesetzt. Den Wärmepumpen-Sollwert siehst du im Überschuss-Sensor, den ELWA-Sollwert und die Priorität in den Attributen des HTTP-Statussensors. Lege für eine eindeutige Reihenfolge unterschiedliche Prioritäten fest.
+- Veraltete oder fehlende Netzdaten setzen die Sollwerte für **EINSPEISUNG** und priorisierte ELWAs auf 0 W. Für **OHNE_BATTERIE** müssen die PV- und Hausverbrauchsdaten aktuell sein. Den Wärmepumpen-Sollwert siehst du im Überschuss-Sensor, den ELWA-Sollwert und die Priorität in den Attributen des HTTP-Statussensors. Lege für eine eindeutige Reihenfolge unterschiedliche Prioritäten fest.
 
 ## Regelung und Anzeigen
 

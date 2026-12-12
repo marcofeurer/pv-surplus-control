@@ -42,7 +42,7 @@ class PowerRequest:
     rank: int
     limit: int
     available_again: float = 0
-    source_limit: float | None = None
+    pv_surplus: Target | None = None
     reason: str = ""
 
 
@@ -52,27 +52,33 @@ def allocate_surplus(
     grid_error: str,
     requests: list[PowerRequest],
 ) -> dict[DeviceKey, Target]:
-    """Allocate a single grid budget in ascending priority order."""
-    # ELWA draws already present in the grid reading can be redistributed.
+    """Allocate in ascending priority order using each device's power source."""
+    # Existing ELWA draw has already reduced the measured surplus.
     recoverable = sum(request.available_again for request in requests)
-    budget = -grid_watts + recoverable if grid_watts is not None else 0
-    remaining = floor(max(0, budget)) if isfinite(budget) else 0
+    grid_budget = -grid_watts + recoverable if grid_watts is not None else None
 
     allocations = {}
+    allocated = 0
     for request in sorted(
         requests,
         key=lambda item: (item.rank, item.key[0], item.key[1] == ELWA),
     ):
-        reason = request.reason or grid_error
+        if request.pv_surplus is None:
+            budget = grid_budget
+            sources = (grid,)
+            reason = request.reason or grid_error
+        else:
+            raw = request.pv_surplus.raw_watts
+            budget = raw + recoverable if raw is not None else None
+            sources = request.pv_surplus.sources
+            reason = request.reason
+
         watts = 0
-        if not reason:
-            limit = request.limit
-            if request.source_limit is not None:
-                limit = min(limit, floor(max(0, request.source_limit + recoverable)))
-            watts = min(remaining, limit)
-            remaining -= watts
+        if not reason and budget is not None and isfinite(budget):
+            # Deduct all higher-priority allocations from the current budget.
+            remaining = floor(max(0, budget - allocated))
+            watts = min(remaining, request.limit)
+            allocated += watts
         status = reason if reason else f"Priorität {request.rank} → {watts} W"
-        allocations[request.key] = Target(
-            watts, status, (grid,), budget if grid_watts is not None else None
-        )
+        allocations[request.key] = Target(watts, status, sources, budget)
     return allocations
